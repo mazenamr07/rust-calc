@@ -1,0 +1,1114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Raid Calculator — Rust Resource Planner</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+
+<!--
+  ============================================================================
+  RAID DATA — single source of truth for every number the calculator uses.
+
+  Two kinds of entries live here:
+  1. itemRecipes: how each CRAFTABLE INTERMEDIATE item (Gunpowder, Explosives,
+     Metal Pipe, Beancan Grenade, Rope, Small Stash) is actually built in Rust,
+     taken from the in-game crafting menu / official wiki.
+  2. explosives[].recipe: how each RAID TOOL is built, in terms of base
+     resources and/or the intermediate items above — again taken directly
+     from the in-game recipe, not estimated.
+
+  The app resolves every raid tool's recipe down to base resources at
+  runtime (see resolveRecipe() in the script below), so nothing is
+  hardcoded — change a number here and every total in the UI updates
+  through the real crafting chain automatically.
+
+  Sources cross-checked: wiki.facepunch.com (official), rusthelp.com (game-file
+  raid tables), rustclash wiki (structure durability). Rust rebalances occasionally —
+  re-verify against the current patch before relying on this for a real raid.
+  ============================================================================
+-->
+<script id="raid-data" type="application/json">
+{
+  "meta": {
+    "note": "Audited Jul 2026 against wiki.facepunch.com crafting data and rusthelp.com raid tables (game-file derived). Re-verify after major patches.",
+    "lastUpdated": "2026-07"
+  },
+  "baseResources": ["sulfur", "charcoal", "metalFragments", "lowGradeFuel", "cloth", "techTrash", "highQualityMetal", "scrap"],
+  "baseResourceLabels": {
+    "sulfur": "Sulfur", "charcoal": "Charcoal", "metalFragments": "Metal Fragments",
+    "lowGradeFuel": "Low Grade Fuel", "cloth": "Cloth", "techTrash": "Tech Trash",
+    "highQualityMetal": "High Quality Metal", "scrap": "Scrap"
+  },
+  "acquiredComponents": ["rope"],
+  "acquiredComponentLabels": {
+    "rope": "Rope (loot / Outpost buy — not craftable)"
+  },
+  "itemRecipes": {
+    "gunpowder":  { "yields": 10, "inputs": { "sulfur": 20, "charcoal": 30 }, "note": "Workbench Level 1: 20 Sulfur + 30 Charcoal -> 10 Gun Powder" },
+    "explosives": { "yields": 1,  "inputs": { "gunpowder": 50, "lowGradeFuel": 3, "sulfur": 10, "metalFragments": 10 }, "note": "Tier 3 Workbench" },
+    "metalPipe":  { "yields": 1,  "inputs": { "highQualityMetal": 2, "scrap": 20 }, "note": "Tier 3 Workbench" },
+    "beancanComponent": { "yields": 1, "inputs": { "gunpowder": 60, "metalFragments": 20 }, "note": "Same recipe as the standalone Beancan Grenade raid tool" },
+    "smallStash": { "yields": 1,  "inputs": { "cloth": 10 }, "note": "Known by default" }
+  },
+  "conversionRatios": {
+    "woodPerCharcoal": 3,
+    "sulfurOrePerSulfur": 1.5,
+    "note": "Secondary farm layer only — how much raw wood/ore is needed to smelt the charcoal/sulfur totals below. This does NOT affect the gunpowder recipe itself, which is fixed at 20 Sulfur + 30 Charcoal -> 10 Gun Powder."
+  },
+  "tiers": ["twig", "wood", "stone", "metal", "armored", "deployable"],
+  "tierLabels": { "twig": "Twig", "wood": "Wood", "stone": "Stone", "metal": "Metal", "armored": "Armored", "deployable": "Deployable" },
+  "structures": [
+    { "id": "twig_wall",        "name": "Twig Wall",             "category": "Wall",       "tier": "twig",    "hp": 10 },
+    { "id": "wood_wall",        "name": "Wood Wall",             "category": "Wall",       "tier": "wood",    "hp": 250 },
+    { "id": "stone_wall",       "name": "Stone Wall",            "category": "Wall",       "tier": "stone",   "hp": 500 },
+    { "id": "metal_wall",       "name": "Sheet Metal Wall",      "category": "Wall",       "tier": "metal",   "hp": 1000 },
+    { "id": "armored_wall",     "name": "Armored Wall",          "category": "Wall",       "tier": "armored", "hp": 2000 },
+    { "id": "high_ext_wood_wall","name": "High External Wood Wall","category": "Wall",     "tier": "wood",    "hp": 500,
+      "damageOverride": { "rocket": 250, "satchel": 83.333, "explo_ammo": 5.952, "c4": 275, "hv_rocket": 27.778, "beancan": 19.231, "molotov": 62.5 } },
+    { "id": "high_ext_stone_wall","name": "High External Stone Wall","category": "Wall",  "tier": "stone",   "hp": 500 },
+    { "id": "wood_foundation",  "name": "Wood Foundation",       "category": "Foundation", "tier": "wood",    "hp": 250 },
+    { "id": "stone_foundation", "name": "Stone Foundation",      "category": "Foundation", "tier": "stone",   "hp": 500 },
+    { "id": "metal_foundation", "name": "Sheet Metal Foundation","category": "Foundation", "tier": "metal",   "hp": 1000 },
+    { "id": "armored_foundation","name": "Armored Foundation",   "category": "Foundation", "tier": "armored", "hp": 2000 },
+    { "id": "wood_door",        "name": "Wood Door",             "category": "Door",       "tier": "wood",    "hp": 200,
+      "damageOverride": { "explo_ammo": 12.5, "satchel": 100, "rocket": 200, "c4": 275, "hv_rocket": 50, "beancan": 33.333, "molotov": 100 } },
+    { "id": "sheet_door",       "name": "Sheet Metal Door",      "category": "Door",       "tier": "metal",   "hp": 250,
+      "damageOverride": { "explo_ammo": 3.968, "satchel": 62.5, "rocket": 125, "c4": 275, "hv_rocket": 22.727, "beancan": 13.889 } },
+    { "id": "garage_door",      "name": "Garage Door",           "category": "Door",       "tier": "metal",   "hp": 600,
+      "damageOverride": { "explo_ammo": 4, "satchel": 66.667, "rocket": 200, "c4": 275, "hv_rocket": 24, "beancan": 14.286 } },
+    { "id": "armored_door",     "name": "Armored Door",          "category": "Door",       "tier": "armored", "hp": 1000,
+      "damageOverride": { "explo_ammo": 4, "satchel": 66.667, "rocket": 200, "c4": 333.333, "hv_rocket": 23.81, "beancan": 14.493 } },
+    { "id": "ladder_hatch",     "name": "Ladder Hatch",          "category": "Hatch",      "tier": "metal",   "hp": 250,
+      "damageOverride": { "explo_ammo": 3.968, "satchel": 62.5, "rocket": 125, "c4": 275, "hv_rocket": 22.727, "beancan": 13.889 } },
+    { "id": "tool_cupboard",    "name": "Tool Cupboard",         "category": "Deployable", "tier": "deployable", "hp": 100,
+      "damageOverride": { "explo_ammo": 12.5, "satchel": 100, "rocket": 100, "c4": 275, "hv_rocket": 50, "beancan": 33.333, "molotov": 100 } }
+  ],
+  "explosives": [
+    {
+      "id": "rocket", "name": "Rocket", "short": "Rocket",
+      "damage": { "twig": 137.575, "wood": 137.575, "stone": 137.575, "metal": 137.575, "armored": 137.575, "deployable": 100 },
+      "recipe": { "metalPipe": 2, "gunpowder": 150, "explosives": 10 },
+      "stackSize": 20, "useTimeSec": 3, "perRound": false
+    },
+    {
+      "id": "hv_rocket", "name": "High Velocity Rocket", "short": "HV Rocket",
+      "damage": { "twig": 17.5, "wood": 27.778, "stone": 15.625, "metal": 14.925, "armored": 14.925, "deployable": 50 },
+      "recipe": { "metalPipe": 1, "gunpowder": 100 },
+      "stackSize": 20, "useTimeSec": 3, "perRound": false
+    },
+    {
+      "id": "c4", "name": "Timed Explosive Charge (C4)", "short": "C4",
+      "damage": { "twig": 275, "wood": 275, "stone": 275, "metal": 275, "armored": 275, "deployable": 275 },
+      "recipe": { "explosives": 20, "cloth": 5, "techTrash": 2 },
+      "stackSize": 10, "useTimeSec": 20, "perRound": false
+    },
+    {
+      "id": "satchel", "name": "Satchel Charge", "short": "Satchel",
+      "damage": { "twig": 100, "wood": 91, "stone": 51, "metal": 43.5, "armored": 43.5, "deployable": 100 },
+      "recipe": { "beancanComponent": 4, "rope": 1, "smallStash": 1 },
+      "stackSize": 10, "useTimeSec": 17, "perRound": false
+    },
+    {
+      "id": "explo_ammo", "name": "Explosive 5.56 Rifle Ammo", "short": "Explo Ammo",
+      "damage": { "twig": 6, "wood": 6, "stone": 2.892, "metal": 2.5, "armored": 8.969, "deployable": 12.5 },
+      "recipe": { "metalFragments": 5, "gunpowder": 10, "sulfur": 5 },
+      "stackSize": 128, "useTimeSec": 0.15, "perRound": true
+    },
+    {
+      "id": "beancan", "name": "Beancan Grenade", "short": "Beancan",
+      "damage": { "twig": 35, "wood": 35, "stone": 11.111, "metal": 13.889, "armored": 13.889, "deployable": 33.333 },
+      "recipe": { "gunpowder": 60, "metalFragments": 20 },
+      "stackSize": 5, "useTimeSec": 4, "perRound": false
+    },
+    {
+      "id": "molotov", "name": "Molotov Cocktail", "short": "Molotov",
+      "damage": { "twig": 20, "wood": 20, "stone": 0, "metal": 0, "armored": 0, "deployable": 100 },
+      "recipe": { "cloth": 10, "lowGradeFuel": 50 },
+      "stackSize": 5, "useTimeSec": 3, "perRound": false
+    },
+    {
+      "id": "incendiary_rocket", "name": "Incendiary Rocket", "short": "Incen. Rocket",
+      "damage": { "twig": 130, "wood": 130, "stone": 0, "metal": 0, "armored": 0, "deployable": 100 },
+      "recipe": { "metalPipe": 2, "gunpowder": 150, "lowGradeFuel": 75 },
+      "stackSize": 3, "useTimeSec": 3, "perRound": false
+    }
+  ]
+}
+</script>
+
+<style>
+  :root{
+    --bg-950:#141009;
+    --bg-900:#1b160e;
+    --panel:#231c13;
+    --panel-raised:#2c2317;
+    --panel-line:#3a2f1f;
+    --rust-500:#c1502e;
+    --rust-400:#e2793f;
+    --rust-300:#f0a468;
+    --steel-400:#7c8b88;
+    --steel-300:#a6b3af;
+    --warn-400:#d9a441;
+    --danger:#b3392c;
+    --good:#7fa568;
+    --text-100:#efe6d6;
+    --text-300:#cabfae;
+    --text-500:#a0937f;
+    --text-700:#6e6353;
+    --font-display:'Oswald', sans-serif;
+    --font-body:'Inter', sans-serif;
+    --font-mono:'JetBrains Mono', monospace;
+    --radius:3px;
+  }
+
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;}
+  body{
+    background:
+      radial-gradient(ellipse at top left, #241c12 0%, var(--bg-950) 55%),
+      var(--bg-950);
+    color:var(--text-100);
+    font-family:var(--font-body);
+    line-height:1.5;
+    min-height:100vh;
+    padding-bottom:60px;
+  }
+
+  a{color:var(--rust-300);}
+
+  /* ---------- Header / hazard band ---------- */
+  .hazard-strip{
+    height:8px;
+    background:repeating-linear-gradient(135deg,var(--warn-400) 0 18px, #241c12 18px 36px);
+    opacity:.85;
+  }
+  header.top{
+    background:
+      linear-gradient(180deg, #221b12 0%, #1a150e 100%);
+    border-bottom:1px solid var(--panel-line);
+    padding:34px 24px 26px;
+    position:relative;
+    overflow:hidden;
+  }
+  header.top::before{
+    content:"";
+    position:absolute; inset:0;
+    background-image: repeating-linear-gradient(90deg, rgba(255,255,255,0.018) 0 2px, transparent 2px 14px);
+    pointer-events:none;
+  }
+  .rivets{
+    display:flex; gap:22px; position:absolute; top:10px; left:24px; right:24px; justify-content:space-between; opacity:.5;
+  }
+  .rivets span{
+    width:5px;height:5px;border-radius:50%;
+    background:radial-gradient(circle at 35% 35%, #6b5a3f, #2a2114 70%);
+    display:inline-block;
+  }
+  .header-inner{max-width:1180px;margin:0 auto;position:relative;}
+  .eyebrow{
+    font-family:var(--font-mono);
+    font-size:11px;
+    letter-spacing:.22em;
+    color:var(--rust-400);
+    text-transform:uppercase;
+    margin:0 0 8px;
+  }
+  h1.title{
+    font-family:var(--font-display);
+    font-weight:700;
+    text-transform:uppercase;
+    letter-spacing:.03em;
+    font-size:clamp(30px,5vw,50px);
+    margin:0 0 6px;
+    color:var(--text-100);
+    text-shadow: 0 2px 0 rgba(0,0,0,.4);
+  }
+  h1.title em{
+    font-style:normal;
+    color:var(--rust-400);
+  }
+  .subtitle{
+    color:var(--text-500);
+    font-size:14.5px;
+    max-width:560px;
+    margin:0;
+  }
+
+  main{max-width:1180px;margin:0 auto;padding:28px 24px 0;}
+
+  /* ---------- Layout grid ---------- */
+  .grid-2{
+    display:grid;
+    grid-template-columns: 1.35fr 1fr;
+    gap:20px;
+    align-items:start;
+  }
+  @media (max-width:900px){ .grid-2{ grid-template-columns:1fr; } }
+
+  .panel{
+    background:var(--panel);
+    border:1px solid var(--panel-line);
+    border-radius:var(--radius);
+    padding:20px 20px 22px;
+    position:relative;
+  }
+  .panel::before{
+    content:"";
+    position:absolute; left:0; top:0; bottom:0; width:3px;
+    background:linear-gradient(180deg,var(--rust-500),transparent 130%);
+  }
+  .panel h2{
+    font-family:var(--font-display);
+    text-transform:uppercase;
+    letter-spacing:.05em;
+    font-size:16px;
+    margin:0 0 4px;
+    color:var(--text-100);
+    display:flex; align-items:center; gap:8px;
+  }
+  .panel h2 .idx{
+    font-family:var(--font-mono);
+    color:var(--rust-400);
+    font-size:12px;
+  }
+  .panel .desc{
+    color:var(--text-500);
+    font-size:12.5px;
+    margin:0 0 16px;
+  }
+
+  /* ---------- Form controls ---------- */
+  label.field-label{
+    display:block;
+    font-size:11px;
+    letter-spacing:.08em;
+    text-transform:uppercase;
+    color:var(--text-500);
+    margin-bottom:5px;
+    font-family:var(--font-mono);
+  }
+  select, input[type="number"]{
+    width:100%;
+    background:var(--bg-900);
+    border:1px solid var(--panel-line);
+    color:var(--text-100);
+    padding:9px 10px;
+    border-radius:var(--radius);
+    font-family:var(--font-body);
+    font-size:14px;
+    outline:none;
+  }
+  select:focus, input:focus{ border-color:var(--rust-400); box-shadow:0 0 0 3px rgba(226,121,63,.15); }
+  .add-row{
+    display:grid;
+    grid-template-columns: 2fr 84px auto;
+    gap:10px;
+    align-items:end;
+  }
+  @media (max-width:520px){ .add-row{grid-template-columns:1fr; } }
+
+  button{
+    font-family:var(--font-display);
+    text-transform:uppercase;
+    letter-spacing:.05em;
+    font-size:13px;
+    cursor:pointer;
+    border-radius:var(--radius);
+    border:1px solid transparent;
+    padding:10px 16px;
+    transition:transform .08s ease, filter .15s ease;
+  }
+  button:active{ transform:translateY(1px); }
+  .btn-primary{
+    background:linear-gradient(180deg,var(--rust-400),var(--rust-500));
+    color:#1a1108;
+    font-weight:600;
+    border:1px solid #9a4023;
+  }
+  .btn-primary:hover{ filter:brightness(1.08); }
+  .btn-ghost{
+    background:transparent;
+    border:1px solid var(--panel-line);
+    color:var(--text-500);
+    font-size:11px;
+    padding:6px 10px;
+  }
+  .btn-ghost:hover{ color:var(--danger); border-color:var(--danger); }
+
+  /* ---------- Target list ---------- */
+  .target-list{ margin-top:16px; display:flex; flex-direction:column; gap:8px; }
+  .target-row{
+    display:grid;
+    grid-template-columns: 1fr 70px 150px auto;
+    gap:10px;
+    align-items:center;
+    background:var(--bg-900);
+    border:1px solid var(--panel-line);
+    padding:10px 12px;
+    border-radius:var(--radius);
+  }
+  @media (max-width:640px){ .target-row{ grid-template-columns:1fr; } }
+  .target-name{ font-size:14px; }
+  .target-name .cat{ display:block; font-family:var(--font-mono); font-size:10.5px; color:var(--text-700); text-transform:uppercase; letter-spacing:.06em; }
+  .target-row input[type="number"]{ padding:6px 8px; font-size:13px; }
+  .target-row select{ padding:6px 8px; font-size:12.5px; }
+  .empty-state{
+    color:var(--text-700);
+    font-size:13px;
+    font-style:italic;
+    padding:18px 6px;
+    text-align:center;
+    border:1px dashed var(--panel-line);
+    border-radius:var(--radius);
+  }
+
+  /* ---------- Mode selector ---------- */
+  .mode-options{ display:flex; flex-direction:column; gap:8px; }
+  .mode-option{
+    display:flex; align-items:center; gap:10px;
+    background:var(--bg-900);
+    border:1px solid var(--panel-line);
+    padding:10px 12px;
+    border-radius:var(--radius);
+    cursor:pointer;
+    font-size:13.5px;
+  }
+  .mode-option:has(input:checked){ border-color:var(--rust-400); background:rgba(226,121,63,.08); }
+  .mode-option input{ accent-color:var(--rust-400); width:16px; height:16px; }
+  .mode-option .m-label{ font-weight:600; }
+  .mode-option .m-sub{ display:block; color:var(--text-500); font-size:11.5px; font-weight:400; }
+
+  /* ---------- Explosive toggles ---------- */
+  .explosive-toggles{ display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:14px; }
+  @media (max-width:520px){ .explosive-toggles{grid-template-columns:1fr;} }
+  .tog{
+    display:flex; align-items:center; gap:8px;
+    font-size:12.5px;
+    background:var(--bg-900);
+    border:1px solid var(--panel-line);
+    padding:8px 10px;
+    border-radius:var(--radius);
+  }
+  .tog input{ accent-color:var(--rust-400); }
+
+  hr.div{ border:none; border-top:1px solid var(--panel-line); margin:18px 0; }
+
+  /* ---------- Sulfur gauge (signature element) ---------- */
+  .gauge-wrap{
+    margin-top:26px;
+    background:var(--panel);
+    border:1px solid var(--panel-line);
+    border-radius:var(--radius);
+    padding:20px 22px 22px;
+    position:relative;
+    overflow:hidden;
+  }
+  .gauge-wrap::after{
+    content:"";
+    position:absolute; right:-40px; top:-40px; width:160px; height:160px;
+    background:radial-gradient(circle, rgba(226,121,63,.12), transparent 70%);
+  }
+  .gauge-top{ display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:8px; }
+  .gauge-label{ font-family:var(--font-mono); font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:var(--text-500); }
+  .gauge-value{ font-family:var(--font-mono); font-size:34px; font-weight:700; color:var(--rust-300); }
+  .gauge-value small{ font-size:15px; color:var(--text-500); font-weight:400; margin-left:4px; }
+  .gauge-track{
+    margin-top:14px;
+    height:14px;
+    border-radius:8px;
+    background:repeating-linear-gradient(90deg, #241c12 0 2px, #2c2317 2px 3px);
+    border:1px solid var(--panel-line);
+    overflow:hidden;
+    position:relative;
+  }
+  .gauge-fill{
+    height:100%;
+    border-radius:8px 0 0 8px;
+    background:linear-gradient(90deg, var(--rust-500), var(--rust-300));
+    box-shadow:0 0 12px rgba(226,121,63,.55);
+    transition:width .4s ease;
+    width:0%;
+  }
+  .gauge-ticks{ display:flex; justify-content:space-between; margin-top:6px; }
+  .gauge-ticks span{ font-family:var(--font-mono); font-size:10px; color:var(--text-700); }
+
+  /* ---------- Stat cards ---------- */
+  .stat-grid{
+    margin-top:22px;
+    display:grid;
+    grid-template-columns:repeat(4,1fr);
+    gap:12px;
+  }
+  @media (max-width:900px){ .stat-grid{grid-template-columns:repeat(2,1fr);} }
+  @media (max-width:480px){ .stat-grid{grid-template-columns:1fr 1fr;} }
+  .stat-card{
+    background:var(--bg-900);
+    border:1px solid var(--panel-line);
+    border-radius:var(--radius);
+    padding:13px 14px;
+  }
+  .stat-card .s-label{
+    font-family:var(--font-mono);
+    font-size:10.5px;
+    letter-spacing:.08em;
+    text-transform:uppercase;
+    color:var(--text-500);
+    display:block;
+    margin-bottom:6px;
+  }
+  .stat-card .s-value{
+    font-family:var(--font-mono);
+    font-size:20px;
+    font-weight:700;
+    color:var(--text-100);
+  }
+  .stat-card .s-value.accent{ color:var(--rust-400); }
+  .stat-card .s-value.steel{ color:var(--steel-300); }
+
+  /* ---------- Breakdown table ---------- */
+  table.breakdown{
+    width:100%;
+    border-collapse:collapse;
+    margin-top:14px;
+    font-size:13px;
+  }
+  table.breakdown th{
+    text-align:left;
+    font-family:var(--font-mono);
+    font-size:10.5px;
+    text-transform:uppercase;
+    letter-spacing:.06em;
+    color:var(--text-500);
+    border-bottom:1px solid var(--panel-line);
+    padding:8px 10px;
+  }
+  table.breakdown td{
+    padding:9px 10px;
+    border-bottom:1px solid var(--panel-line);
+    color:var(--text-300);
+  }
+  table.breakdown tr:last-child td{ border-bottom:none; }
+  table.breakdown td.num{ font-family:var(--font-mono); color:var(--text-100); }
+  table.breakdown td.na{ color:var(--text-700); font-style:italic; }
+  .pill{
+    display:inline-block;
+    font-family:var(--font-mono);
+    font-size:11px;
+    padding:2px 8px;
+    border-radius:20px;
+    background:rgba(226,121,63,.14);
+    color:var(--rust-300);
+    border:1px solid rgba(226,121,63,.3);
+  }
+
+  section.results{ margin-top:26px; }
+  section.results h2{
+    font-family:var(--font-display);
+    text-transform:uppercase;
+    letter-spacing:.05em;
+    font-size:19px;
+    margin:0 0 4px;
+  }
+  section.results .desc{ color:var(--text-500); font-size:12.5px; margin:0 0 4px; }
+
+  .craft-panel{ margin-top:20px; }
+  .craft-sub{
+    font-family:var(--font-mono);
+    font-size:10.5px;
+    letter-spacing:.1em;
+    text-transform:uppercase;
+    color:var(--text-500);
+    margin:18px 0 8px;
+  }
+  .craft-sub:first-of-type{ margin-top:6px; }
+  .craft-grid{
+    display:grid;
+    grid-template-columns:repeat(3,1fr);
+    gap:10px;
+  }
+  @media (max-width:760px){ .craft-grid{grid-template-columns:repeat(2,1fr);} }
+  @media (max-width:480px){ .craft-grid{grid-template-columns:1fr;} }
+  .craft-item{
+    display:flex; justify-content:space-between; align-items:center;
+    background:var(--bg-900);
+    border:1px solid var(--panel-line);
+    padding:10px 12px;
+    border-radius:var(--radius);
+    font-size:13px;
+  }
+  .craft-item .amt{ font-family:var(--font-mono); font-weight:700; color:var(--warn-400); }
+  .craft-item.intermediate .amt{ color:var(--steel-300); }
+
+  .farm-note{
+    margin-top:16px;
+    font-size:12px;
+    color:var(--text-500);
+    border-left:2px solid var(--panel-line);
+    padding-left:10px;
+  }
+  .farm-note b{ color:var(--text-300); }
+
+  footer.foot{
+    max-width:1180px; margin:40px auto 0; padding:16px 24px 0;
+    color:var(--text-700); font-size:11.5px; border-top:1px solid var(--panel-line);
+    padding-top:16px;
+  }
+</style>
+</head>
+<body>
+
+<div class="hazard-strip"></div>
+<header class="top">
+  <div class="rivets">
+    <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+  </div>
+  <div class="header-inner">
+    <p class="eyebrow">// resource planning tool</p>
+    <h1 class="title">Raid <em>Calculator</em></h1>
+    <p class="subtitle">Pick your targets, pick your optimization priority, and see exactly what it costs to get through the wall — down to the sulfur.</p>
+  </div>
+</header>
+
+<main>
+  <div class="grid-2">
+    <!-- LEFT: target builder -->
+    <div class="panel">
+      <h2><span class="idx">01</span> Build Your Target List</h2>
+      <p class="desc">Add every structure standing between you and the loot room.</p>
+
+      <div class="add-row">
+        <div>
+          <label class="field-label">Structure</label>
+          <select id="structureSelect"></select>
+        </div>
+        <div>
+          <label class="field-label">Qty</label>
+          <input type="number" id="qtyInput" min="1" value="1">
+        </div>
+        <div>
+          <button class="btn-primary" id="addTargetBtn">Add Target</button>
+        </div>
+      </div>
+
+      <div class="target-list" id="targetList"></div>
+    </div>
+
+    <!-- RIGHT: config -->
+    <div class="panel">
+      <h2><span class="idx">02</span> Optimization Priority</h2>
+      <p class="desc">How should the calculator pick your explosive per target?</p>
+
+      <div class="mode-options">
+        <label class="mode-option">
+          <input type="radio" name="mode" value="sulfur" checked>
+          <span><span class="m-label">Cheapest sulfur</span><span class="m-sub">Minimize total sulfur cost across the raid</span></span>
+        </label>
+        <label class="mode-option">
+          <input type="radio" name="mode" value="slots">
+          <span><span class="m-label">Fewest inventory slots</span><span class="m-sub">Minimize stacks you have to carry in</span></span>
+        </label>
+        <label class="mode-option">
+          <input type="radio" name="mode" value="time">
+          <span><span class="m-label">Fastest raid</span><span class="m-sub">Minimize time spent placing/detonating</span></span>
+        </label>
+      </div>
+
+      <hr class="div">
+
+      <h2 style="font-size:14px;"><span class="idx">03</span> Explosives In Play</h2>
+      <p class="desc">Untick anything you don't want considered for auto-selection.</p>
+      <div class="explosive-toggles" id="explosiveToggles"></div>
+    </div>
+  </div>
+
+  <!-- Sulfur gauge -->
+  <div class="gauge-wrap">
+    <div class="gauge-top">
+      <span class="gauge-label">Total Sulfur Required</span>
+      <span class="gauge-value" id="sulfurGaugeValue">0<small>sulfur</small></span>
+    </div>
+    <div class="gauge-track"><div class="gauge-fill" id="sulfurGaugeFill"></div></div>
+    <div class="gauge-ticks"><span>0</span><span>Small base</span><span>Multi-wall</span><span>Zerg base</span></div>
+  </div>
+
+  <!-- Results -->
+  <section class="results">
+    <h2>Raid Summary</h2>
+    <p class="desc">Best explosive per target, chosen automatically for your selected priority. Override any row manually below.</p>
+
+    <div class="stat-grid" id="statGrid"></div>
+
+    <table class="breakdown">
+      <thead>
+        <tr>
+          <th>Target</th>
+          <th>Qty</th>
+          <th>Method</th>
+          <th>Count</th>
+          <th>Sulfur</th>
+          <th>Slots</th>
+          <th>Override</th>
+        </tr>
+      </thead>
+      <tbody id="breakdownBody"></tbody>
+    </table>
+    <p class="desc" id="breakdownNote" style="margin-top:8px;"></p>
+  </section>
+
+  <!-- Crafting calculator -->
+  <section class="panel craft-panel">
+    <h2><span class="idx">04</span> Crafting Calculator</h2>
+    <p class="desc">Every number below is resolved live from the actual Rust crafting recipes (see the JSON data block in this file's source) — not typed in per explosive.</p>
+
+    <p class="craft-sub">Raw / farmable resources</p>
+    <div class="craft-grid" id="craftGridBase"></div>
+
+    <p class="craft-sub">Intermediate items you'll craft along the way</p>
+    <div class="craft-grid" id="craftGridIntermediate"></div>
+
+    <p class="farm-note" id="farmNote"></p>
+  </section>
+
+  <footer class="foot">
+    Structure HP and explosive damage are maintained in the JSON block at the top of this file. Resource costs resolve through the crafting recipe graph at runtime — update a recipe once and every total recalculates. Values audited Jul 2026 against wiki.facepunch.com (crafting) and rusthelp.com (raid tables from game files). Rope is tracked as a loot/acquired component, not craftable from cloth. Verify against current patch notes before a real raid.
+  </footer>
+</main>
+
+<script>
+(function(){
+  const DATA = JSON.parse(document.getElementById('raid-data').textContent);
+  const structuresById = Object.fromEntries(DATA.structures.map(s => [s.id, s]));
+  const explosivesById = Object.fromEntries(DATA.explosives.map(e => [e.id, e]));
+  const BASE_RESOURCES = DATA.baseResources;
+  const ITEM_RECIPES = DATA.itemRecipes;
+  const ACQUIRED_LABELS = DATA.acquiredComponentLabels || {};
+
+  let uidCounter = 1;
+  const state = {
+    targets: [],                 // { uid, structureId, qty, override } override: 'auto' or explosiveId
+    mode: 'sulfur',
+    enabled: new Set(DATA.explosives.map(e => e.id))
+  };
+
+  // ---------- helpers ----------
+  function clampQty(val){
+    const n = parseInt(val, 10);
+    if(!Number.isFinite(n) || n < 1) return 1;
+    return Math.min(n, 100000);
+  }
+
+  function calcMarginalSlots(beforeCount, addCount, stackSize){
+    return Math.ceil((beforeCount + addCount) / stackSize) - Math.ceil(beforeCount / stackSize);
+  }
+
+  // ---------- recipe resolver: walks a recipe down to base resources ----------
+  // This is the fix for the previous bug: resource totals are no longer typed
+  // in per explosive, they're derived by recursively expanding each raid
+  // tool's recipe through itemRecipes until only base resources remain.
+  function resolveRecipe(recipe, multiplier, accBase, accIntermediate){
+    Object.keys(recipe).forEach(key => {
+      const amount = recipe[key] * multiplier;
+      if (BASE_RESOURCES.indexOf(key) !== -1){
+        accBase[key] = (accBase[key] || 0) + amount;
+      } else if (ITEM_RECIPES[key]){
+        accIntermediate[key] = (accIntermediate[key] || 0) + amount;
+        const perUnitInputs = ITEM_RECIPES[key].inputs;
+        const yields = ITEM_RECIPES[key].yields || 1;
+        resolveRecipe(perUnitInputs, amount / yields, accBase, accIntermediate);
+      } else {
+        // Non-craftable components (e.g. Rope) — track but do not expand
+        accIntermediate[key] = (accIntermediate[key] || 0) + amount;
+      }
+    });
+  }
+
+  function resourceCostOf(explosiveId, count){
+    const ex = explosivesById[explosiveId];
+    const accBase = {}, accIntermediate = {};
+    resolveRecipe(ex.recipe, count, accBase, accIntermediate);
+    return { base: accBase, intermediate: accIntermediate };
+  }
+
+  // ---------- populate static controls ----------
+  function populateStructureSelect(){
+    const sel = document.getElementById('structureSelect');
+    const byCat = {};
+    DATA.structures.forEach(s => { (byCat[s.category] = byCat[s.category] || []).push(s); });
+    sel.innerHTML = '';
+    Object.keys(byCat).forEach(cat => {
+      const og = document.createElement('optgroup');
+      og.label = cat;
+      byCat[cat].forEach(s => {
+        const opt = document.createElement('option');
+        opt.value = s.id;
+        opt.textContent = `${s.name} (${s.hp} HP)`;
+        og.appendChild(opt);
+      });
+      sel.appendChild(og);
+    });
+  }
+
+  function populateExplosiveToggles(){
+    const wrap = document.getElementById('explosiveToggles');
+    wrap.innerHTML = '';
+    DATA.explosives.forEach(e => {
+      const label = document.createElement('label');
+      label.className = 'tog';
+      label.innerHTML = `<input type="checkbox" data-exp="${e.id}" checked> ${e.short}`;
+      wrap.appendChild(label);
+      label.querySelector('input').addEventListener('change', (ev) => {
+        if(ev.target.checked) state.enabled.add(e.id); else state.enabled.delete(e.id);
+        render();
+      });
+    });
+  }
+
+  // ---------- damage lookup (respects per-structure overrides) ----------
+  function damageFor(structure, explosiveId){
+    const ex = explosivesById[explosiveId];
+    if(structure.damageOverride && structure.damageOverride[explosiveId] !== undefined){
+      return structure.damageOverride[explosiveId];
+    }
+    return ex.damage[structure.tier];
+  }
+
+  // ---------- core calc ----------
+  function candidatesFor(structure, explosiveIds){
+    const out = [];
+    explosiveIds.forEach(id => {
+      const ex = explosivesById[id];
+      const dmg = damageFor(structure, id);
+      if(!dmg || dmg <= 0) return;
+      const perUnit = Math.ceil(structure.hp / dmg);
+      out.push({ explosiveId: id, ex, perUnit });
+    });
+    return out;
+  }
+
+  function metricFor(cand, qty, mode){
+    qty = clampQty(qty);
+    const total = cand.perUnit * qty;
+    const cost = resourceCostOf(cand.explosiveId, total);
+    const sulfur = cost.base.sulfur || 0;
+    const slots = Math.ceil(total / cand.ex.stackSize);
+    const time = total * cand.ex.useTimeSec;
+    if(mode === 'sulfur') return sulfur;
+    if(mode === 'slots') return slots;
+    return time;
+  }
+
+  function bestCandidate(structure, qty, explosiveIds, mode){
+    qty = clampQty(qty);
+    const cands = candidatesFor(structure, explosiveIds);
+    if(cands.length === 0) return null;
+    let best = cands[0];
+    let bestScore = metricFor(best, qty, mode);
+    let bestSulfur = (resourceCostOf(best.explosiveId, best.perUnit * qty).base.sulfur || 0);
+    let bestTotal = best.perUnit * qty;
+    for(let i=1;i<cands.length;i++){
+      const score = metricFor(cands[i], qty, mode);
+      const sulfur = (resourceCostOf(cands[i].explosiveId, cands[i].perUnit * qty).base.sulfur || 0);
+      const total = cands[i].perUnit * qty;
+      if(score < bestScore
+        || (score === bestScore && sulfur < bestSulfur)
+        || (score === bestScore && sulfur === bestSulfur && total < bestTotal)){
+        best = cands[i]; bestScore = score; bestSulfur = sulfur; bestTotal = total;
+      }
+    }
+    return best;
+  }
+
+  function computeAll(){
+    const rows = [];
+    const perExplosiveRunning = {};
+
+    state.targets.forEach(t => {
+      const qty = clampQty(t.qty);
+      if(qty !== t.qty) t.qty = qty;
+      const structure = structuresById[t.structureId];
+      if(!structure){
+        rows.push({ target: t, structure: null, cand: null, marginalSlots: 0, missing: true });
+        return;
+      }
+      const enabledIds = t.override && t.override !== 'auto' ? [t.override] : Array.from(state.enabled);
+      const cand = bestCandidate(structure, qty, enabledIds, state.mode);
+      let rowMarginalSlots = 0;
+      if(cand){
+        const total = cand.perUnit * qty;
+        const before = perExplosiveRunning[cand.explosiveId] || 0;
+        rowMarginalSlots = calcMarginalSlots(before, total, cand.ex.stackSize);
+        perExplosiveRunning[cand.explosiveId] = before + total;
+      }
+      rows.push({ target: t, structure, cand, marginalSlots: rowMarginalSlots });
+    });
+
+    // aggregate counts per explosive id (so stacks/slots are computed once, globally)
+    const perExplosiveCount = {};
+    let totalSlotsExact = 0;
+    let totalTimeSec = 0;
+
+    rows.forEach(r => {
+      if(!r.cand) return;
+      const total = r.cand.perUnit * r.target.qty;
+      perExplosiveCount[r.cand.explosiveId] = (perExplosiveCount[r.cand.explosiveId] || 0) + total;
+      totalTimeSec += total * r.cand.ex.useTimeSec;
+    });
+
+    const grandBase = {};
+    const grandIntermediate = {};
+    BASE_RESOURCES.forEach(k => grandBase[k] = 0);
+    let totalExplosiveUnits = 0;
+
+    Object.keys(perExplosiveCount).forEach(id => {
+      const ex = explosivesById[id];
+      const count = perExplosiveCount[id];
+      totalExplosiveUnits += count;
+      totalSlotsExact += Math.ceil(count / ex.stackSize);
+      const cost = resourceCostOf(id, count);
+      Object.keys(cost.base).forEach(k => grandBase[k] = (grandBase[k] || 0) + cost.base[k]);
+      Object.keys(cost.intermediate).forEach(k => grandIntermediate[k] = (grandIntermediate[k] || 0) + cost.intermediate[k]);
+    });
+
+    return { rows, perExplosiveCount, grandBase, grandIntermediate, totalSlotsExact, totalTimeSec, totalExplosiveUnits };
+  }
+
+  // ---------- rendering ----------
+  function fmt(n){
+    if(!Number.isFinite(n)) return '0';
+    if(n >= 1000) return Math.round(n).toLocaleString();
+    return (Math.round(n * 10) / 10).toString();
+  }
+
+  function fmtTime(sec){
+    if(sec < 60) return Math.round(sec) + 's';
+    const m = Math.floor(sec/60), s = Math.round(sec%60);
+    return `${m}m ${s}s`;
+  }
+
+  function renderTargetList(){
+    const wrap = document.getElementById('targetList');
+    if(state.targets.length === 0){
+      wrap.innerHTML = '<div class="empty-state">No targets yet — add a structure above to start planning your raid.</div>';
+      return;
+    }
+    wrap.innerHTML = '';
+    state.targets.forEach(t => {
+      const s = structuresById[t.structureId];
+      const row = document.createElement('div');
+      row.className = 'target-row';
+      if(!s){
+        row.innerHTML = `
+          <div class="target-name na">Unknown: ${t.structureId}</div>
+          <input type="number" min="1" value="${t.qty}" data-uid="${t.uid}" class="qty-edit">
+          <select data-uid="${t.uid}" class="override-edit" disabled><option>—</option></select>
+          <button class="btn-ghost" data-uid="${t.uid}" data-action="remove">Remove</button>
+        `;
+        wrap.appendChild(row);
+        return;
+      }
+      row.innerHTML = `
+        <div class="target-name">${s.name}<span class="cat">${s.category} · ${DATA.tierLabels[s.tier]} · ${s.hp} HP</span></div>
+        <input type="number" min="1" value="${t.qty}" data-uid="${t.uid}" class="qty-edit">
+        <select data-uid="${t.uid}" class="override-edit"></select>
+        <button class="btn-ghost" data-uid="${t.uid}" data-action="remove">Remove</button>
+      `;
+      const overrideSel = row.querySelector('.override-edit');
+      const autoOpt = document.createElement('option');
+      autoOpt.value = 'auto'; autoOpt.textContent = 'Auto (best)';
+      overrideSel.appendChild(autoOpt);
+      DATA.explosives.forEach(e => {
+        const dmg = damageFor(s, e.id);
+        const opt = document.createElement('option');
+        opt.value = e.id;
+        opt.textContent = e.short + (dmg > 0 ? '' : ' (no effect)');
+        if(dmg <= 0) opt.disabled = true;
+        overrideSel.appendChild(opt);
+      });
+      overrideSel.value = t.override || 'auto';
+      wrap.appendChild(row);
+    });
+
+    wrap.querySelectorAll('.qty-edit').forEach(inp => {
+      inp.addEventListener('input', (ev) => {
+        const uid = Number(ev.target.dataset.uid);
+        const val = clampQty(ev.target.value);
+        const t = state.targets.find(x => x.uid === uid);
+        if(t){
+          t.qty = val;
+          if(String(ev.target.value) !== String(val)) ev.target.value = val;
+          renderResultsOnly();
+        }
+      });
+      inp.addEventListener('blur', (ev) => {
+        const val = clampQty(ev.target.value);
+        ev.target.value = val;
+      });
+    });
+    wrap.querySelectorAll('.override-edit').forEach(sel => {
+      sel.addEventListener('change', (ev) => {
+        const uid = Number(ev.target.dataset.uid);
+        const t = state.targets.find(x => x.uid === uid);
+        if(t){ t.override = ev.target.value; renderResultsOnly(); }
+      });
+    });
+    wrap.querySelectorAll('[data-action="remove"]').forEach(btn => {
+      btn.addEventListener('click', (ev) => {
+        const uid = Number(ev.target.dataset.uid);
+        state.targets = state.targets.filter(x => x.uid !== uid);
+        render();
+      });
+    });
+  }
+
+  function renderStatGrid(computed){
+    const wrap = document.getElementById('statGrid');
+    const g = computed.grandBase;
+    const cards = [
+      { label:'Explosives Used', value: fmt(computed.totalExplosiveUnits), cls:'accent' },
+      { label:'Sulfur', value: fmt(g.sulfur), cls:'' },
+      { label:'Charcoal', value: fmt(g.charcoal), cls:'' },
+      { label:'Metal Fragments', value: fmt(g.metalFragments), cls:'steel' },
+      { label:'Low Grade Fuel', value: fmt(g.lowGradeFuel), cls:'steel' },
+      { label:'Cloth', value: fmt(g.cloth), cls:'steel' },
+      { label:'Tech Trash', value: fmt(g.techTrash), cls:'steel' },
+      { label:'Inventory Slots', value: fmt(computed.totalSlotsExact), cls:'accent' },
+    ];
+    if (g.highQualityMetal > 0) cards.splice(7, 0, { label:'HQM', value: fmt(g.highQualityMetal), cls:'steel' });
+    if (g.scrap > 0) cards.splice(g.highQualityMetal > 0 ? 8 : 7, 0, { label:'Scrap', value: fmt(g.scrap), cls:'steel' });
+    wrap.innerHTML = cards.map(c => `
+      <div class="stat-card">
+        <span class="s-label">${c.label}</span>
+        <span class="s-value ${c.cls}">${c.value}</span>
+      </div>
+    `).join('');
+  }
+
+  function renderBreakdown(computed){
+    const body = document.getElementById('breakdownBody');
+    if(computed.rows.length === 0){
+      body.innerHTML = '<tr><td colspan="7" class="na">Add targets above to see the breakdown.</td></tr>';
+      return;
+    }
+    body.innerHTML = computed.rows.map(r => {
+      if(r.missing){
+        return `<tr>
+          <td class="na">Unknown structure</td>
+          <td class="num">${clampQty(r.target.qty)}</td>
+          <td colspan="4" class="na">Structure "${r.target.structureId}" not found in data</td>
+          <td></td>
+        </tr>`;
+      }
+      if(!r.cand){
+        return `<tr>
+          <td>${r.structure.name}</td>
+          <td class="num">${r.target.qty}</td>
+          <td colspan="4" class="na">No enabled explosive can damage this tier</td>
+          <td></td>
+        </tr>`;
+      }
+      const total = r.cand.perUnit * r.target.qty;
+      const cost = resourceCostOf(r.cand.explosiveId, total);
+      const sulfur = cost.base.sulfur || 0;
+      return `<tr>
+        <td>${r.structure.name}</td>
+        <td class="num">${r.target.qty}</td>
+        <td><span class="pill">${r.cand.ex.short}</span></td>
+        <td class="num">${total}${r.cand.ex.perRound ? ' rounds' : ''}</td>
+        <td class="num">${fmt(sulfur)}</td>
+        <td class="num">${r.marginalSlots}</td>
+        <td class="na">${r.target.override && r.target.override !== 'auto' ? 'manual' : 'auto'}</td>
+      </tr>`;
+    }).join('');
+
+    const noteEl = document.getElementById('breakdownNote');
+    const marginalSum = computed.rows.reduce((s, r) => s + (r.marginalSlots || 0), 0);
+    noteEl.textContent = computed.rows.length
+      ? `Slots per row show additional inventory stacks that row adds (shared stacks across the raid). Total unique stacks: ${fmt(computed.totalSlotsExact)}.`
+      : '';
+    if(computed.rows.length && marginalSum !== computed.totalSlotsExact){
+      noteEl.textContent += ' Warning: slot totals could not be reconciled — check target list.';
+    }
+  }
+
+  function renderGauge(computed){
+    const val = document.getElementById('sulfurGaugeValue');
+    const fill = document.getElementById('sulfurGaugeFill');
+    val.innerHTML = `${fmt(computed.grandBase.sulfur)}<small>sulfur</small>`;
+    const pct = Math.min(100, (computed.grandBase.sulfur / 30000) * 100);
+    fill.style.width = pct + '%';
+  }
+
+  function renderCraftGrids(computed){
+    const baseWrap = document.getElementById('craftGridBase');
+    baseWrap.innerHTML = BASE_RESOURCES
+      .filter(k => computed.grandBase[k] > 0)
+      .map(k => `<div class="craft-item"><span>${DATA.baseResourceLabels[k]}</span><span class="amt">${fmt(computed.grandBase[k])}</span></div>`)
+      .join('') || '<div class="craft-item"><span>Nothing yet</span><span class="amt">—</span></div>';
+
+    const interWrap = document.getElementById('craftGridIntermediate');
+    const interLabels = {
+      gunpowder:'Gun Powder', explosives:'Explosives', metalPipe:'Metal Pipe',
+      beancanComponent:'Beancan Grenade (component)', smallStash:'Small Stash'
+    };
+    Object.assign(interLabels, ACQUIRED_LABELS);
+    const interKeys = Object.keys(computed.grandIntermediate).filter(k => computed.grandIntermediate[k] > 0);
+    interWrap.innerHTML = interKeys.length
+      ? interKeys.map(k => `<div class="craft-item intermediate"><span>${interLabels[k] || k}</span><span class="amt">${fmt(computed.grandIntermediate[k])}</span></div>`).join('')
+      : '<div class="craft-item intermediate"><span>Nothing yet</span><span class="amt">—</span></div>';
+
+    const wood = computed.grandBase.charcoal * DATA.conversionRatios.woodPerCharcoal;
+    const ore = computed.grandBase.sulfur * DATA.conversionRatios.sulfurOrePerSulfur;
+    document.getElementById('farmNote').innerHTML =
+      `To smelt the raw totals above from scratch you'll need roughly <b>${fmt(wood)} wood</b> (for charcoal) and <b>${fmt(ore)} sulfur ore</b> (for sulfur), at a furnace. ` +
+      (computed.grandIntermediate.rope > 0
+        ? `Satchel charges need <b>${fmt(computed.grandIntermediate.rope)} rope</b> — rope is not craftable; loot barrels/crates or buy at Outpost for 30 cloth each. `
+        : '') +
+      `Estimated raid execution time: <b>${fmtTime(computed.totalTimeSec)}</b>.`;
+  }
+
+  function renderResultsOnly(){
+    state.targets.forEach(t => { t.qty = clampQty(t.qty); });
+    const computed = computeAll();
+    renderStatGrid(computed);
+    renderBreakdown(computed);
+    renderGauge(computed);
+    renderCraftGrids(computed);
+    document.querySelectorAll('.qty-edit').forEach(inp => {
+      const uid = Number(inp.dataset.uid);
+      const t = state.targets.find(x => x.uid === uid);
+      if(t && String(inp.value) !== String(t.qty)) inp.value = t.qty;
+    });
+  }
+
+  function render(){
+    renderTargetList();
+    renderResultsOnly();
+  }
+
+  // ---------- events ----------
+  document.getElementById('addTargetBtn').addEventListener('click', () => {
+    const structureId = document.getElementById('structureSelect').value;
+    const qtyInput = document.getElementById('qtyInput');
+    const qty = clampQty(qtyInput.value);
+    qtyInput.value = qty;
+    state.targets.push({ uid: uidCounter++, structureId, qty, override: 'auto' });
+    render();
+  });
+
+  document.querySelectorAll('input[name="mode"]').forEach(r => {
+    r.addEventListener('change', (ev) => { state.mode = ev.target.value; renderResultsOnly(); });
+  });
+
+  // ---------- init ----------
+  populateStructureSelect();
+  populateExplosiveToggles();
+  // seed with a small example raid so the UI isn't empty on load
+  state.targets.push({ uid: uidCounter++, structureId: 'stone_wall', qty: 2, override: 'auto' });
+  state.targets.push({ uid: uidCounter++, structureId: 'tool_cupboard', qty: 1, override: 'auto' });
+  render();
+})();
+</script>
+</body>
+</html>
