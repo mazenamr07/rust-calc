@@ -27,6 +27,32 @@
   Sources cross-checked: wiki.facepunch.com (official), rusthelp.com (game-file
   raid tables), rustclash wiki (structure durability). Rust rebalances occasionally —
   re-verify against the current patch before relying on this for a real raid.
+
+  DATA FORMAT REFERENCE
+  ---------------------
+  structures[]  — raid targets
+    id            unique key (string)
+    name          display name
+    category      UI grouping label (Wall, Door, etc.)
+    tier          key into explosives[].damage (twig|wood|stone|metal|armored|deployable)
+    hp            hit points per unit
+    damageOverride? optional { explosiveId: damagePerUnit } — overrides tier defaults
+
+  explosives[]  — raid tools (algorithm picks these up automatically)
+    id            unique key
+    name, short   full and abbreviated labels
+    damage        { tier: damagePerUnit } — 0 means no effect on that tier
+    recipe        crafting inputs (base resources and/or itemRecipes keys)
+    stackSize     max stack in inventory
+    useTimeSec    seconds to place/detonate one unit
+    perRound      true for ammo (displayed as "rounds")
+
+  itemRecipes   — intermediate craftables referenced by explosive recipes
+    yields        output quantity per craft
+    inputs        resource map (base resources or other itemRecipes keys)
+
+  Adding a new structure or explosive requires ONLY a JSON entry here — no
+  algorithm changes. Run test-suite.js to validate after edits.
   ============================================================================
 -->
 <script id="raid-data" type="application/json">
@@ -143,12 +169,10 @@
     --bg-950:#141009;
     --bg-900:#1b160e;
     --panel:#231c13;
-    --panel-raised:#2c2317;
     --panel-line:#3a2f1f;
     --rust-500:#c1502e;
     --rust-400:#e2793f;
     --rust-300:#f0a468;
-    --steel-400:#7c8b88;
     --steel-300:#a6b3af;
     --warn-400:#d9a441;
     --danger:#b3392c;
@@ -468,10 +492,10 @@
   .stat-card .s-value.steel{ color:var(--steel-300); }
 
   /* ---------- Breakdown table ---------- */
+  .table-wrap{ overflow-x:auto; -webkit-overflow-scrolling:touch; margin-top:14px; }
   table.breakdown{
     width:100%;
     border-collapse:collapse;
-    margin-top:14px;
     font-size:13px;
   }
   table.breakdown th{
@@ -555,6 +579,139 @@
     color:var(--text-700); font-size:11.5px; border-top:1px solid var(--panel-line);
     padding-top:16px;
   }
+
+  /* ---------- Mixed raid optimizer ---------- */
+  section.optimizer{ margin-top:26px; }
+  section.optimizer h2{
+    font-family:var(--font-display);
+    text-transform:uppercase;
+    letter-spacing:.05em;
+    font-size:19px;
+    margin:0 0 4px;
+  }
+  .optimizer-total{
+    margin-top:16px;
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    gap:16px;
+  }
+  @media (max-width:760px){ .optimizer-total{ grid-template-columns:1fr; } }
+  .optimizer-card{
+    background:var(--bg-900);
+    border:1px solid var(--panel-line);
+    border-radius:var(--radius);
+    padding:16px 18px;
+  }
+  .optimizer-card.highlight{
+    border-color:rgba(127,165,104,.45);
+    background:rgba(127,165,104,.06);
+  }
+  .optimizer-card h3{
+    font-family:var(--font-mono);
+    font-size:11px;
+    letter-spacing:.12em;
+    text-transform:uppercase;
+    color:var(--text-500);
+    margin:0 0 12px;
+    padding-bottom:8px;
+    border-bottom:1px solid var(--panel-line);
+  }
+  .optimizer-card.highlight h3{ color:var(--good); }
+  .optimizer-lines{
+    font-family:var(--font-mono);
+    font-size:13.5px;
+    line-height:1.65;
+    color:var(--text-100);
+    min-height:48px;
+  }
+  .optimizer-lines .muted{ color:var(--text-700); font-style:italic; }
+  .optimizer-sulfur{
+    margin-top:12px;
+    font-family:var(--font-mono);
+    font-size:15px;
+    font-weight:700;
+    color:var(--rust-300);
+  }
+  .optimizer-saved{
+    margin-top:16px;
+    padding:14px 18px;
+    background:var(--panel);
+    border:1px solid var(--panel-line);
+    border-radius:var(--radius);
+    font-family:var(--font-mono);
+    font-size:14px;
+  }
+  .optimizer-saved .saved-label{
+    font-size:11px;
+    letter-spacing:.1em;
+    text-transform:uppercase;
+    color:var(--text-500);
+    display:block;
+    margin-bottom:4px;
+  }
+  .optimizer-saved .saved-value{ color:var(--good); font-weight:700; font-size:16px; }
+  .optimizer-saved .saved-value.none{ color:var(--text-500); font-weight:500; }
+  .optimizer-targets{ margin-top:20px; }
+  .optimizer-target-row{
+    background:var(--bg-900);
+    border:1px solid var(--panel-line);
+    border-radius:var(--radius);
+    padding:14px 16px;
+    margin-bottom:10px;
+  }
+  .optimizer-target-row .ot-name{
+    font-size:14px;
+    font-weight:600;
+    margin-bottom:10px;
+  }
+  .optimizer-target-row .ot-name span{
+    font-family:var(--font-mono);
+    font-size:11px;
+    color:var(--text-500);
+    font-weight:400;
+    margin-left:8px;
+  }
+  .optimizer-target-row .ot-compare{
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    gap:12px;
+  }
+  @media (max-width:640px){ .optimizer-target-row .ot-compare{ grid-template-columns:1fr; } }
+  .ot-col h4{
+    font-family:var(--font-mono);
+    font-size:10px;
+    letter-spacing:.1em;
+    text-transform:uppercase;
+    color:var(--text-700);
+    margin:0 0 6px;
+  }
+  .ot-col .ot-lines{
+    font-family:var(--font-mono);
+    font-size:12.5px;
+    line-height:1.55;
+    color:var(--text-300);
+  }
+  .ot-col .ot-sulfur{ font-size:12px; color:var(--rust-400); margin-top:4px; }
+  .ot-col.mixed .ot-sulfur{ color:var(--good); }
+
+  /* ---------- Alerts & loading ---------- */
+  .alert-banner{
+    display:none;
+    background:rgba(179,57,44,.15);
+    border:1px solid var(--danger);
+    color:var(--text-100);
+    padding:12px 16px;
+    border-radius:var(--radius);
+    margin-bottom:20px;
+    font-size:13px;
+  }
+  .alert-banner.visible{ display:block; }
+  .alert-banner.warn{
+    background:rgba(217,164,65,.1);
+    border-color:var(--warn-400);
+  }
+  .calculating .optimizer-lines,
+  .calculating .optimizer-sulfur{ opacity:.55; }
 </style>
 </head>
 <body>
@@ -572,6 +729,9 @@
 </header>
 
 <main>
+  <div class="alert-banner" id="errorBanner" role="alert"></div>
+  <div class="alert-banner warn" id="warnBanner" role="status"></div>
+
   <div class="grid-2">
     <!-- LEFT: target builder -->
     <div class="panel">
@@ -585,7 +745,7 @@
         </div>
         <div>
           <label class="field-label">Qty</label>
-          <input type="number" id="qtyInput" min="1" value="1">
+          <input type="number" id="qtyInput" min="1" max="100000" value="1">
         </div>
         <div>
           <button class="btn-primary" id="addTargetBtn">Add Target</button>
@@ -640,6 +800,7 @@
 
     <div class="stat-grid" id="statGrid"></div>
 
+    <div class="table-wrap">
     <table class="breakdown">
       <thead>
         <tr>
@@ -654,12 +815,39 @@
       </thead>
       <tbody id="breakdownBody"></tbody>
     </table>
+    </div>
     <p class="desc" id="breakdownNote" style="margin-top:8px;"></p>
+  </section>
+
+  <!-- Mixed raid optimizer -->
+  <section class="optimizer panel">
+    <h2><span class="idx">04</span> Mixed Raid Optimizer</h2>
+    <p class="desc">Finds the cheapest sulfur mix of explosives per target. Compare single-type raids against an optimized blend so you can decide if the savings are worth carrying extra items.</p>
+
+    <div class="optimizer-total" id="optimizerTotal">
+      <div class="optimizer-card">
+        <h3>Cheapest Single Item</h3>
+        <div class="optimizer-lines muted" id="optimizerSingleLines">Add targets to compare.</div>
+        <div class="optimizer-sulfur" id="optimizerSingleSulfur">—</div>
+      </div>
+      <div class="optimizer-card highlight">
+        <h3>Cheapest Mixed</h3>
+        <div class="optimizer-lines muted" id="optimizerMixedLines">Add targets to compare.</div>
+        <div class="optimizer-sulfur" id="optimizerMixedSulfur">—</div>
+      </div>
+    </div>
+
+    <div class="optimizer-saved" id="optimizerSaved">
+      <span class="saved-label">Saved</span>
+      <span class="saved-value none" id="optimizerSavedValue">—</span>
+    </div>
+
+    <div class="optimizer-targets" id="optimizerTargets"></div>
   </section>
 
   <!-- Crafting calculator -->
   <section class="panel craft-panel">
-    <h2><span class="idx">04</span> Crafting Calculator</h2>
+    <h2><span class="idx">05</span> Crafting Calculator</h2>
     <p class="desc">Every number below is resolved live from the actual Rust crafting recipes (see the JSON data block in this file's source) — not typed in per explosive.</p>
 
     <p class="craft-sub">Raw / farmable resources</p>
@@ -672,22 +860,86 @@
   </section>
 
   <footer class="foot">
-    Structure HP and explosive damage are maintained in the JSON block at the top of this file. Resource costs resolve through the crafting recipe graph at runtime — update a recipe once and every total recalculates. Values audited Jul 2026 against wiki.facepunch.com (crafting) and rusthelp.com (raid tables from game files). Rope is tracked as a loot/acquired component, not craftable from cloth. Verify against current patch notes before a real raid.
+    Structure HP and explosive damage are maintained in the JSON block at the top of this file. Resource costs resolve through the crafting recipe graph at runtime — update a recipe once and every total recalculates. Values audited Jul 2026 against wiki.facepunch.com (crafting) and rusthelp.com (raid tables from game files). Rope is tracked as a loot/acquired component, not craftable from cloth. Verify against current patch notes before a real raid. Run <code>node test-suite.js</code> after editing raid data.
   </footer>
 </main>
 
 <script>
 (function(){
-  const DATA = JSON.parse(document.getElementById('raid-data').textContent);
+  const errorBanner = document.getElementById('errorBanner');
+  const warnBanner = document.getElementById('warnBanner');
+
+  function showError(msg){
+    errorBanner.textContent = msg;
+    errorBanner.classList.add('visible');
+  }
+
+  function showWarn(msg){
+    if(!msg){ warnBanner.classList.remove('visible'); return; }
+    warnBanner.textContent = msg;
+    warnBanner.classList.add('visible');
+  }
+
+  let DATA;
+  try {
+    DATA = JSON.parse(document.getElementById('raid-data').textContent);
+  } catch(err){
+    showError('Failed to load raid data — the embedded JSON is invalid. ' + err.message);
+    return;
+  }
+
+  function validateData(d){
+    const issues = [];
+    if(!Array.isArray(d.structures) || d.structures.length === 0) issues.push('structures[] is missing or empty');
+    if(!Array.isArray(d.explosives) || d.explosives.length === 0) issues.push('explosives[] is missing or empty');
+    if(!d.itemRecipes) issues.push('itemRecipes is missing');
+    d.explosives?.forEach(ex => {
+      if(!ex.id || !ex.recipe || !ex.stackSize) issues.push('explosive "' + (ex.id || '?') + '" is missing required fields');
+    });
+    d.structures?.forEach(s => {
+      if(!s.id || !s.hp || !s.tier) issues.push('structure "' + (s.id || '?') + '" is missing required fields');
+    });
+    return issues;
+  }
+
+  const dataIssues = validateData(DATA);
+  if(dataIssues.length){
+    showError('Raid data validation failed: ' + dataIssues.join('; '));
+    return;
+  }
+
   const structuresById = Object.fromEntries(DATA.structures.map(s => [s.id, s]));
   const explosivesById = Object.fromEntries(DATA.explosives.map(e => [e.id, e]));
   const BASE_RESOURCES = DATA.baseResources;
   const ITEM_RECIPES = DATA.itemRecipes;
   const ACQUIRED_LABELS = DATA.acquiredComponentLabels || {};
 
+  // Pre-cache sulfur cost per explosive (used heavily by optimizer + UI)
+  const sulfurPerExplosive = {};
+  function resolveRecipe(recipe, multiplier, accBase, accIntermediate){
+    Object.keys(recipe).forEach(key => {
+      const amount = recipe[key] * multiplier;
+      if(BASE_RESOURCES.indexOf(key) !== -1){
+        accBase[key] = (accBase[key] || 0) + amount;
+      } else if(ITEM_RECIPES[key]){
+        accIntermediate[key] = (accIntermediate[key] || 0) + amount;
+        resolveRecipe(ITEM_RECIPES[key].inputs, amount / (ITEM_RECIPES[key].yields || 1), accBase, accIntermediate);
+      } else {
+        accIntermediate[key] = (accIntermediate[key] || 0) + amount;
+      }
+    });
+  }
+
+  DATA.explosives.forEach(ex => {
+    const accBase = {}, accIntermediate = {};
+    resolveRecipe(ex.recipe, 1, accBase, accIntermediate);
+    sulfurPerExplosive[ex.id] = accBase.sulfur || 0;
+  });
+
   let uidCounter = 1;
+  let renderScheduled = null;
   const state = {
-    targets: [],                 // { uid, structureId, qty, override } override: 'auto' or explosiveId
+    targets: [],
     mode: 'sulfur',
     enabled: new Set(DATA.explosives.map(e => e.id))
   };
@@ -703,32 +955,15 @@
     return Math.ceil((beforeCount + addCount) / stackSize) - Math.ceil(beforeCount / stackSize);
   }
 
-  // ---------- recipe resolver: walks a recipe down to base resources ----------
-  // This is the fix for the previous bug: resource totals are no longer typed
-  // in per explosive, they're derived by recursively expanding each raid
-  // tool's recipe through itemRecipes until only base resources remain.
-  function resolveRecipe(recipe, multiplier, accBase, accIntermediate){
-    Object.keys(recipe).forEach(key => {
-      const amount = recipe[key] * multiplier;
-      if (BASE_RESOURCES.indexOf(key) !== -1){
-        accBase[key] = (accBase[key] || 0) + amount;
-      } else if (ITEM_RECIPES[key]){
-        accIntermediate[key] = (accIntermediate[key] || 0) + amount;
-        const perUnitInputs = ITEM_RECIPES[key].inputs;
-        const yields = ITEM_RECIPES[key].yields || 1;
-        resolveRecipe(perUnitInputs, amount / yields, accBase, accIntermediate);
-      } else {
-        // Non-craftable components (e.g. Rope) — track but do not expand
-        accIntermediate[key] = (accIntermediate[key] || 0) + amount;
-      }
-    });
-  }
-
   function resourceCostOf(explosiveId, count){
     const ex = explosivesById[explosiveId];
     const accBase = {}, accIntermediate = {};
     resolveRecipe(ex.recipe, count, accBase, accIntermediate);
     return { base: accBase, intermediate: accIntermediate };
+  }
+
+  function getEnabledIds(){
+    return Array.from(state.enabled);
   }
 
   // ---------- populate static controls ----------
@@ -760,6 +995,7 @@
       wrap.appendChild(label);
       label.querySelector('input').addEventListener('change', (ev) => {
         if(ev.target.checked) state.enabled.add(e.id); else state.enabled.delete(e.id);
+        RaidOptimizer.clearCache();
         render();
       });
     });
@@ -773,6 +1009,254 @@
     }
     return ex.damage[structure.tier];
   }
+
+  // ==========================================================================
+  // MIXED RAID OPTIMIZER — modular, cached, efficient
+  //
+  // Finds the minimum-sulfur combination of raid items whose total damage
+  // meets or exceeds target HP. Tie-breakers: fewer slots, fewer explosives,
+  // faster raid time. New explosives are picked up automatically from DATA.
+  //
+  // Medium targets: sparse Dijkstra on quantized damage states.
+  // Large targets: anchor search over efficient explosives + remainder fill.
+  // ==========================================================================
+  const RaidOptimizer = (function(){
+    const PRECISION = 1000;
+    const FULL_DIJKSTRA_LIMIT = 5000;
+    const REMAINDER_DIJKSTRA_LIMIT = 1500;
+    const MAX_CACHE = 500;
+    const cache = new Map();
+
+    function cacheKey(structureId, qty, enabledIds){
+      return structureId + ':' + qty + ':' + enabledIds.slice().sort().join(',');
+    }
+
+    function clearCache(){ cache.clear(); }
+
+    function cacheSet(key, value){
+      if(cache.size >= MAX_CACHE) cache.clear();
+      cache.set(key, value);
+    }
+
+    function buildProfiles(structure, enabledIds){
+      return enabledIds.map(id => {
+        const ex = explosivesById[id];
+        const damage = damageFor(structure, id);
+        if(!damage || damage <= 0) return null;
+        return {
+          id,
+          ex,
+          damage,
+          damageQ: Math.round(damage * PRECISION),
+          sulfur: sulfurPerExplosive[id] || 0,
+          stackSize: ex.stackSize,
+          timeSec: ex.useTimeSec
+        };
+      }).filter(Boolean);
+    }
+
+    function emptySolution(){
+      return { counts: {}, sulfur: 0, slots: 0, totalCount: 0, timeSec: 0, damageQ: 0 };
+    }
+
+    function addOne(solution, profile){
+      const id = profile.id;
+      const count = (solution.counts[id] || 0) + 1;
+      const counts = Object.assign({}, solution.counts);
+      counts[id] = count;
+      const slots = solution.slots + calcMarginalSlots(count - 1, 1, profile.stackSize);
+      return {
+        counts,
+        sulfur: solution.sulfur + profile.sulfur,
+        slots,
+        totalCount: solution.totalCount + 1,
+        timeSec: solution.timeSec + profile.timeSec,
+        damageQ: solution.damageQ + profile.damageQ
+      };
+    }
+
+    function isBetter(a, b){
+      if(!b) return !!a;
+      if(!a) return false;
+      if(a.sulfur !== b.sulfur) return a.sulfur < b.sulfur;
+      if(a.slots !== b.slots) return a.slots < b.slots;
+      if(a.totalCount !== b.totalCount) return a.totalCount < b.totalCount;
+      return a.timeSec < b.timeSec;
+    }
+
+    function compareTuple(a, b){
+      if(a.sulfur !== b.sulfur) return a.sulfur - b.sulfur;
+      if(a.slots !== b.slots) return a.slots - b.slots;
+      if(a.totalCount !== b.totalCount) return a.totalCount - b.totalCount;
+      return a.timeSec - b.timeSec;
+    }
+
+    function solutionFromSingle(profile, targetHP){
+      const count = Math.ceil(targetHP / profile.damage);
+      const counts = {};
+      counts[profile.id] = count;
+      return {
+        counts,
+        sulfur: profile.sulfur * count,
+        slots: Math.ceil(count / profile.stackSize),
+        totalCount: count,
+        timeSec: profile.timeSec * count,
+        damageQ: profile.damageQ * count
+      };
+    }
+
+    function bestSingle(profiles, targetHP){
+      let best = null;
+      profiles.forEach(p => {
+        const sol = solutionFromSingle(p, targetHP);
+        if(isBetter(sol, best)) best = sol;
+      });
+      return best;
+    }
+
+    function mergeSolutions(a, b){
+      if(!a) return b;
+      if(!b) return a;
+      const counts = Object.assign({}, a.counts);
+      Object.keys(b.counts).forEach(id => {
+        counts[id] = (counts[id] || 0) + b.counts[id];
+      });
+      let slots = 0;
+      Object.keys(counts).forEach(id => {
+        const ex = explosivesById[id];
+        slots += Math.ceil(counts[id] / ex.stackSize);
+      });
+      return {
+        counts,
+        sulfur: a.sulfur + b.sulfur,
+        slots,
+        totalCount: a.totalCount + b.totalCount,
+        timeSec: a.timeSec + b.timeSec,
+        damageQ: a.damageQ + b.damageQ
+      };
+    }
+
+    // Binary min-heap ordered by compareTuple
+    function createHeap(){
+      const heap = [];
+      return {
+        push(item){ heap.push(item); let i = heap.length - 1; while(i > 0){ const p = (i-1)>>1; if(compareTuple(heap[i], heap[p]) >= 0) break; const t = heap[i]; heap[i] = heap[p]; heap[p] = t; i = p; } },
+        pop(){
+          if(heap.length === 0) return null;
+          const top = heap[0];
+          const last = heap.pop();
+          if(heap.length){ heap[0] = last; let i = 0; for(;;){ let s = i, l = i*2+1, r = l+1; if(l < heap.length && compareTuple(heap[l], heap[s]) < 0) s = l; if(r < heap.length && compareTuple(heap[r], heap[s]) < 0) s = r; if(s === i) break; const t = heap[i]; heap[i] = heap[s]; heap[s] = t; i = s; } }
+          return top;
+        },
+        get length(){ return heap.length; }
+      };
+    }
+
+    function sparseDijkstra(profiles, targetHP){
+      const targetQ = Math.ceil(targetHP * PRECISION);
+      const maxOvershoot = Math.max.apply(null, profiles.map(p => p.damageQ));
+      const pq = createHeap();
+      const bestAt = new Map();
+      pq.push(emptySolution());
+
+      while(pq.length){
+        const state = pq.pop();
+        if(state.damageQ >= targetQ) return state;
+
+        const prev = bestAt.get(state.damageQ);
+        if(prev && !isBetter(state, prev)) continue;
+        bestAt.set(state.damageQ, state);
+
+        for(let i = 0; i < profiles.length; i++){
+          const next = addOne(state, profiles[i]);
+          if(next.damageQ > targetQ + maxOvershoot) continue;
+          const seen = bestAt.get(next.damageQ);
+          if(seen && !isBetter(next, seen)) continue;
+          pq.push(next);
+        }
+      }
+      return null;
+    }
+
+    function solveRemainder(profiles, remainingHP){
+      const minDmg = Math.min.apply(null, profiles.map(p => p.damage));
+      const estStates = Math.ceil(remainingHP / minDmg);
+      if(estStates <= REMAINDER_DIJKSTRA_LIMIT) return sparseDijkstra(profiles, remainingHP);
+      return bestSingle(profiles, remainingHP);
+    }
+
+    function optimizeMixed(profiles, targetHP, single){
+      const minDmg = Math.min.apply(null, profiles.map(p => p.damage));
+      const estimatedStates = Math.ceil(targetHP / minDmg);
+      let best = single;
+
+      if(estimatedStates <= FULL_DIJKSTRA_LIMIT){
+        const mixed = sparseDijkstra(profiles, targetHP);
+        if(mixed && isBetter(mixed, best)) best = mixed;
+      } else {
+        const minRatio = Math.min.apply(null, profiles.map(p => p.sulfur / p.damage));
+        const ratioCutoff = minRatio * 1.2;
+        const anchors = profiles.filter(p => !p.ex.perRound && (p.sulfur / p.damage) <= ratioCutoff);
+        for(let pi = 0; pi < anchors.length; pi++){
+          const anchor = anchors[pi];
+          const maxCount = Math.min(
+            Math.ceil(targetHP / anchor.damage),
+            Math.max(1, Math.ceil((best.sulfur * 1.05) / anchor.sulfur))
+          );
+          for(let c = 1; c <= maxCount; c++){
+            let base = emptySolution();
+            for(let k = 0; k < c; k++) base = addOne(base, anchor);
+            if(base.sulfur >= best.sulfur) break;
+
+            const dealtHP = base.damageQ / PRECISION;
+            if(dealtHP >= targetHP){
+              if(isBetter(base, best)) best = base;
+              continue;
+            }
+
+            const fill = solveRemainder(profiles, targetHP - dealtHP);
+            if(!fill) continue;
+            const combined = mergeSolutions(base, fill);
+            if(isBetter(combined, best)) best = combined;
+          }
+        }
+      }
+
+      if(isBetter(single, best)) return single;
+      return best;
+    }
+
+    function optimizeTarget(structure, qty, enabledIds){
+      qty = clampQty(qty);
+      const key = cacheKey(structure.id, qty, enabledIds);
+      if(cache.has(key)) return cache.get(key);
+
+      const targetHP = structure.hp * qty;
+      const profiles = buildProfiles(structure, enabledIds);
+      if(profiles.length === 0){
+        const empty = { single: null, mixed: null, saved: 0, savedPct: 0, targetHP };
+        cacheSet(key, empty);
+        return empty;
+      }
+
+      const single = bestSingle(profiles, targetHP);
+      const mixed = optimizeMixed(profiles, targetHP, single);
+      const saved = single && mixed ? Math.max(0, single.sulfur - mixed.sulfur) : 0;
+      const savedPct = single && single.sulfur > 0 ? (saved / single.sulfur) * 100 : 0;
+
+      const result = { single, mixed, saved, savedPct, targetHP };
+      cacheSet(key, result);
+      return result;
+    }
+
+    function aggregateSolutions(solutions){
+      let merged = null;
+      solutions.forEach(s => { if(s) merged = mergeSolutions(merged, s); });
+      return merged;
+    }
+
+    return { clearCache, optimizeTarget, aggregateSolutions };
+  })();
 
   // ---------- core calc ----------
   function candidatesFor(structure, explosiveIds){
@@ -790,8 +1274,7 @@
   function metricFor(cand, qty, mode){
     qty = clampQty(qty);
     const total = cand.perUnit * qty;
-    const cost = resourceCostOf(cand.explosiveId, total);
-    const sulfur = cost.base.sulfur || 0;
+    const sulfur = (sulfurPerExplosive[cand.explosiveId] || 0) * total;
     const slots = Math.ceil(total / cand.ex.stackSize);
     const time = total * cand.ex.useTimeSec;
     if(mode === 'sulfur') return sulfur;
@@ -805,11 +1288,11 @@
     if(cands.length === 0) return null;
     let best = cands[0];
     let bestScore = metricFor(best, qty, mode);
-    let bestSulfur = (resourceCostOf(best.explosiveId, best.perUnit * qty).base.sulfur || 0);
+    let bestSulfur = (sulfurPerExplosive[best.explosiveId] || 0) * best.perUnit * qty;
     let bestTotal = best.perUnit * qty;
-    for(let i=1;i<cands.length;i++){
+    for(let i = 1; i < cands.length; i++){
       const score = metricFor(cands[i], qty, mode);
-      const sulfur = (resourceCostOf(cands[i].explosiveId, cands[i].perUnit * qty).base.sulfur || 0);
+      const sulfur = (sulfurPerExplosive[cands[i].explosiveId] || 0) * cands[i].perUnit * qty;
       const total = cands[i].perUnit * qty;
       if(score < bestScore
         || (score === bestScore && sulfur < bestSulfur)
@@ -832,7 +1315,7 @@
         rows.push({ target: t, structure: null, cand: null, marginalSlots: 0, missing: true });
         return;
       }
-      const enabledIds = t.override && t.override !== 'auto' ? [t.override] : Array.from(state.enabled);
+      const enabledIds = t.override && t.override !== 'auto' ? [t.override] : getEnabledIds();
       const cand = bestCandidate(structure, qty, enabledIds, state.mode);
       let rowMarginalSlots = 0;
       if(cand){
@@ -887,6 +1370,118 @@
     return `${m}m ${s}s`;
   }
 
+  function formatSolutionLines(solution){
+    if(!solution || Object.keys(solution.counts).length === 0){
+      return '<span class="muted">No valid mix</span>';
+    }
+    return Object.keys(solution.counts)
+      .filter(id => solution.counts[id] > 0)
+      .sort((a, b) => (sulfurPerExplosive[b] || 0) - (sulfurPerExplosive[a] || 0))
+      .map(id => {
+        const ex = explosivesById[id];
+        const n = solution.counts[id];
+        const suffix = ex.perRound ? ' rounds' : '';
+        return `${n} × ${ex.short}${suffix}`;
+      })
+      .join('<br>');
+  }
+
+  function renderOptimizer(){
+    const optimizerSection = document.querySelector('section.optimizer');
+    const singleLines = document.getElementById('optimizerSingleLines');
+    const mixedLines = document.getElementById('optimizerMixedLines');
+    const singleSulfur = document.getElementById('optimizerSingleSulfur');
+    const mixedSulfur = document.getElementById('optimizerMixedSulfur');
+    const savedValue = document.getElementById('optimizerSavedValue');
+    const targetsWrap = document.getElementById('optimizerTargets');
+
+    if(state.targets.length === 0){
+      singleLines.innerHTML = '<span class="muted">Add targets to compare.</span>';
+      mixedLines.innerHTML = '<span class="muted">Add targets to compare.</span>';
+      singleSulfur.textContent = '—';
+      mixedSulfur.textContent = '—';
+      savedValue.textContent = '—';
+      savedValue.className = 'saved-value none';
+      targetsWrap.innerHTML = '';
+      return;
+    }
+
+    const perTarget = [];
+    const singles = [];
+    const mixeds = [];
+
+    state.targets.forEach(t => {
+      const qty = clampQty(t.qty);
+      const structure = structuresById[t.structureId];
+      if(!structure){
+        perTarget.push({ target: t, structure: null, opt: null });
+        return;
+      }
+      const enabledIds = t.override && t.override !== 'auto'
+        ? [t.override]
+        : getEnabledIds();
+      const opt = RaidOptimizer.optimizeTarget(structure, qty, enabledIds);
+      perTarget.push({ target: t, structure, opt, manual: t.override && t.override !== 'auto' });
+      if(opt.single) singles.push(opt.single);
+      if(opt.mixed) mixeds.push(opt.mixed);
+    });
+
+    const totalSingle = RaidOptimizer.aggregateSolutions(singles);
+    const totalMixed = RaidOptimizer.aggregateSolutions(mixeds);
+    const totalSaved = totalSingle && totalMixed ? Math.max(0, totalSingle.sulfur - totalMixed.sulfur) : 0;
+    const totalSavedPct = totalSingle && totalSingle.sulfur > 0 ? (totalSaved / totalSingle.sulfur) * 100 : 0;
+
+    singleLines.innerHTML = formatSolutionLines(totalSingle);
+    mixedLines.innerHTML = formatSolutionLines(totalMixed);
+    singleSulfur.textContent = totalSingle ? fmt(totalSingle.sulfur) + ' sulfur' : '—';
+    mixedSulfur.textContent = totalMixed ? fmt(totalMixed.sulfur) + ' sulfur' : '—';
+
+    if(totalSaved > 0){
+      savedValue.textContent = fmt(totalSaved) + ' sulfur (' + (Math.round(totalSavedPct * 10) / 10) + '%)';
+      savedValue.className = 'saved-value';
+    } else if(totalSingle && totalMixed){
+      savedValue.textContent = 'No savings — single item is already optimal';
+      savedValue.className = 'saved-value none';
+    } else {
+      savedValue.textContent = '—';
+      savedValue.className = 'saved-value none';
+    }
+
+    targetsWrap.innerHTML = perTarget.map(row => {
+      if(!row.structure){
+        return `<div class="optimizer-target-row"><div class="ot-name na">Unknown structure</div></div>`;
+      }
+      const hp = row.structure.hp * clampQty(row.target.qty);
+      const manualTag = row.manual ? ' · manual override' : '';
+      if(!row.opt || (!row.opt.single && !row.opt.mixed)){
+        return `<div class="optimizer-target-row">
+          <div class="ot-name">${row.structure.name}<span>${clampQty(row.target.qty)}× · ${fmt(hp)} HP${manualTag}</span></div>
+          <div class="ot-lines muted">No enabled explosive can damage this tier</div>
+        </div>`;
+      }
+      const saved = row.opt.saved;
+      const savedNote = saved > 0
+        ? `<div class="ot-sulfur" style="color:var(--good);margin-top:8px;">Saved ${fmt(saved)} sulfur (${Math.round(row.opt.savedPct * 10) / 10}%)</div>`
+        : '';
+      return `<div class="optimizer-target-row">
+        <div class="ot-name">${row.structure.name}<span>${clampQty(row.target.qty)}× · ${fmt(hp)} HP${manualTag}</span></div>
+        <div class="ot-compare">
+          <div class="ot-col">
+            <h4>Single item</h4>
+            <div class="ot-lines">${formatSolutionLines(row.opt.single)}</div>
+            <div class="ot-sulfur">${row.opt.single ? fmt(row.opt.single.sulfur) + ' sulfur' : '—'}</div>
+          </div>
+          <div class="ot-col mixed">
+            <h4>Mixed optimal</h4>
+            <div class="ot-lines">${formatSolutionLines(row.opt.mixed)}</div>
+            <div class="ot-sulfur">${row.opt.mixed ? fmt(row.opt.mixed.sulfur) + ' sulfur' : '—'}</div>
+          </div>
+        </div>
+        ${savedNote}
+      </div>`;
+    }).join('');
+  }
+
   function renderTargetList(){
     const wrap = document.getElementById('targetList');
     if(state.targets.length === 0){
@@ -901,7 +1496,7 @@
       if(!s){
         row.innerHTML = `
           <div class="target-name na">Unknown: ${t.structureId}</div>
-          <input type="number" min="1" value="${t.qty}" data-uid="${t.uid}" class="qty-edit">
+          <input type="number" min="1" max="100000" value="${t.qty}" data-uid="${t.uid}" class="qty-edit">
           <select data-uid="${t.uid}" class="override-edit" disabled><option>—</option></select>
           <button class="btn-ghost" data-uid="${t.uid}" data-action="remove">Remove</button>
         `;
@@ -910,7 +1505,7 @@
       }
       row.innerHTML = `
         <div class="target-name">${s.name}<span class="cat">${s.category} · ${DATA.tierLabels[s.tier]} · ${s.hp} HP</span></div>
-        <input type="number" min="1" value="${t.qty}" data-uid="${t.uid}" class="qty-edit">
+        <input type="number" min="1" max="100000" value="${t.qty}" data-uid="${t.uid}" class="qty-edit">
         <select data-uid="${t.uid}" class="override-edit"></select>
         <button class="btn-ghost" data-uid="${t.uid}" data-action="remove">Remove</button>
       `;
@@ -938,7 +1533,7 @@
         if(t){
           t.qty = val;
           if(String(ev.target.value) !== String(val)) ev.target.value = val;
-          renderResultsOnly();
+          scheduleRenderResults();
         }
       });
       inp.addEventListener('blur', (ev) => {
@@ -950,7 +1545,7 @@
       sel.addEventListener('change', (ev) => {
         const uid = Number(ev.target.dataset.uid);
         const t = state.targets.find(x => x.uid === uid);
-        if(t){ t.override = ev.target.value; renderResultsOnly(); }
+        if(t){ t.override = ev.target.value; scheduleRenderResults(); }
       });
     });
     wrap.querySelectorAll('[data-action="remove"]').forEach(btn => {
@@ -1009,8 +1604,7 @@
         </tr>`;
       }
       const total = r.cand.perUnit * r.target.qty;
-      const cost = resourceCostOf(r.cand.explosiveId, total);
-      const sulfur = cost.base.sulfur || 0;
+      const sulfur = (sulfurPerExplosive[r.cand.explosiveId] || 0) * total;
       return `<tr>
         <td>${r.structure.name}</td>
         <td class="num">${r.target.qty}</td>
@@ -1035,8 +1629,8 @@
   function renderGauge(computed){
     const val = document.getElementById('sulfurGaugeValue');
     const fill = document.getElementById('sulfurGaugeFill');
-    val.innerHTML = `${fmt(computed.grandBase.sulfur)}<small>sulfur</small>`;
-    const pct = Math.min(100, (computed.grandBase.sulfur / 30000) * 100);
+    val.innerHTML = `${fmt(computed.grandBase.sulfur || 0)}<small>sulfur</small>`;
+    const pct = Math.min(100, ((computed.grandBase.sulfur || 0) / 30000) * 100);
     fill.style.width = pct + '%';
   }
 
@@ -1070,15 +1664,30 @@
 
   function renderResultsOnly(){
     state.targets.forEach(t => { t.qty = clampQty(t.qty); });
+    showWarn(state.enabled.size === 0
+      ? 'No explosives selected — enable at least one in "Explosives In Play" to calculate a raid.'
+      : '');
     const computed = computeAll();
     renderStatGrid(computed);
     renderBreakdown(computed);
+    renderOptimizer();
     renderGauge(computed);
     renderCraftGrids(computed);
+    document.querySelector('section.optimizer')?.classList.remove('calculating');
     document.querySelectorAll('.qty-edit').forEach(inp => {
       const uid = Number(inp.dataset.uid);
       const t = state.targets.find(x => x.uid === uid);
       if(t && String(inp.value) !== String(t.qty)) inp.value = t.qty;
+    });
+  }
+
+  function scheduleRenderResults(){
+    const optimizerSection = document.querySelector('section.optimizer');
+    if(optimizerSection) optimizerSection.classList.add('calculating');
+    if(renderScheduled) cancelAnimationFrame(renderScheduled);
+    renderScheduled = requestAnimationFrame(() => {
+      renderScheduled = null;
+      renderResultsOnly();
     });
   }
 
@@ -1098,7 +1707,7 @@
   });
 
   document.querySelectorAll('input[name="mode"]').forEach(r => {
-    r.addEventListener('change', (ev) => { state.mode = ev.target.value; renderResultsOnly(); });
+    r.addEventListener('change', (ev) => { state.mode = ev.target.value; scheduleRenderResults(); });
   });
 
   // ---------- init ----------
